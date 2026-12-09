@@ -24,6 +24,8 @@ const PUBLIC_PATHS = [
   '/pricing',
   '/automation/pro',
   '/automatizaciones/pro',
+  // Fixed public demo link (opens a new 7 day demo per visit).
+  '/probar',
 ];
 
 function buildCsp(nonce: string): string {

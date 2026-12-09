@@ -1,8 +1,20 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '@nexa/database';
-import { DEMO_ACCOUNTS, DemoAccount, demoExpiryFromNow, resetDemoTenant } from '@nexa/database';
+import {
+  DEMO_ACCOUNTS,
+  DemoAccount,
+  PROSPECT_DEMO_SLUG_PREFIX,
+  demoExpiryFromNow,
+  resetDemoTenant,
+} from '@nexa/database';
 import { DEMO_EXPIRED_MESSAGE, isDemoExpired } from '@nexa/shared';
 import { AuthService } from '../auth/auth.service';
 
@@ -13,11 +25,28 @@ export type DemoAccessRequest = {
   name?: string;
   /** Contact name of the prospect (defaults to the email local part). */
   contactName?: string;
+  /** Base of the tenant slug (defaults to the company name). */
+  slugBase?: string;
 };
+
+export type PublicDemoRequest = {
+  /** Campaign / channel the prospect came from (e.g. "instagram", "sabueso"). */
+  origen?: string;
+  /** Instagram (or other) handle of the prospect, when the link carries it. */
+  usuario?: string;
+};
+
+/** Every tenant opened from the public link shares this slug prefix. */
+export const PUBLIC_DEMO_SLUG_PREFIX = `${PROSPECT_DEMO_SLUG_PREFIX}p-`;
+/** Login domain of the anonymous owner of a public demo: never deliverable. */
+export const PUBLIC_DEMO_EMAIL_DOMAIN = 'demo.nexacrm.invalid';
+const DEFAULT_PUBLIC_DAILY_LIMIT = 40;
 
 export type DemoAccessGrant = {
   /** One-click URL the prospect opens. */
   url: string;
+  /** Path of that URL on the web (`/demo/<token>`). */
+  path: string;
   email: string;
   password: string;
   organizationId: string;
@@ -63,7 +92,7 @@ export class DemoAccessService {
       select: { id: true, organizationId: true, organization: { select: { slug: true } } },
     });
 
-    const slug = existingUser?.organization.slug ?? this.buildSlug(companyName);
+    const slug = existingUser?.organization.slug ?? this.buildSlug(request.slugBase ?? companyName);
     const demoExpiresAt = demoExpiryFromNow();
 
     // Support accounts for the tenant: unique emails (the shared demo
@@ -121,14 +150,76 @@ export class DemoAccessService {
 
     this.logger.log(`Demo creada para ${email} (${slug}) hasta ${demoExpiresAt.toISOString()}`);
 
+    const path = `/demo/${token}`;
     return {
-      url: `${frontendUrl}/demo/${token}`,
+      url: `${frontendUrl}${path}`,
+      path,
       email,
       password: owner.password,
       organizationId: result.organizationId,
       slug: result.slug,
       expiresAt: demoExpiresAt.toISOString(),
     };
+  }
+
+  /**
+   * Opens a brand-new demo for an ANONYMOUS visitor of the public link
+   * (`/probar`). Nobody has to mint a link by hand any more: the fixed link
+   * never expires, every visit gets its own 7 day tenant.
+   *
+   * Abuse guard: besides the per-IP throttle of the controller, at most
+   * `DEMO_PUBLIC_DAILY_LIMIT` public demos (default 40) are opened in any
+   * rolling 24 h window; expired ones are deleted by the hourly cron.
+   */
+  async createPublicDemo(request: PublicDemoRequest): Promise<{ path: string; expiresAt: string }> {
+    const limit = Number(process.env.DEMO_PUBLIC_DAILY_LIMIT) || DEFAULT_PUBLIC_DAILY_LIMIT;
+    const openedToday = await this.prisma.organization.count({
+      where: {
+        isDemo: true,
+        slug: { startsWith: PUBLIC_DEMO_SLUG_PREFIX },
+        createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+      },
+    });
+    if (openedToday >= limit) {
+      this.logger.warn(`Tope diario de demos públicas alcanzado (${openedToday}/${limit}).`);
+      throw new HttpException(
+        'Hoy se abrieron muchas demos. Escribinos y te la activamos al toque.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const origen = request.origen ?? 'web';
+    const usuario = request.usuario?.replace(/^@/, '');
+    const label = origen.charAt(0).toUpperCase() + origen.slice(1);
+    const name = `Prospecto · ${label}${usuario ? ` @${usuario}` : ''}`;
+    const email = `prospecto-${randomBytes(6).toString('hex')}@${PUBLIC_DEMO_EMAIL_DOMAIN}`;
+
+    const grant = await this.createDemoAccess({
+      email,
+      name,
+      contactName: 'Prospecto Nexa',
+      // buildSlug() adds the "demo-" prefix: "p-<origen>" → "demo-p-<origen>-<hex>".
+      slugBase: `p-${origen}`,
+    });
+
+    this.logger.log(`Demo pública abierta: ${name} (${grant.slug})`);
+    return { path: grant.path, expiresAt: grant.expiresAt };
+  }
+
+  /**
+   * Per-prospect demos that are still open (sales tool): who tried NEXA,
+   * from which campaign, and until when.
+   */
+  async listProspectDemos() {
+    const orgs = await this.prisma.organization.findMany({
+      where: { isDemo: true, slug: { startsWith: PROSPECT_DEMO_SLUG_PREFIX } },
+      select: { name: true, slug: true, createdAt: true, demoExpiresAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return orgs.map((org) => ({
+      ...org,
+      publica: org.slug.startsWith(PUBLIC_DEMO_SLUG_PREFIX),
+    }));
   }
 
   /**

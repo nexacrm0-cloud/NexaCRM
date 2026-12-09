@@ -11,6 +11,7 @@ const PUBLIC_PATHS = [
   '/forgot-password',
   '/reset-password',
   '/two-factor',
+  '/probar',
 ];
 
 type User = {

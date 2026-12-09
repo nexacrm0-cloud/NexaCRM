@@ -21,6 +21,9 @@ const EXCLUDED_PATHS = [
   // internal API key (a header, not a cookie), so the double-submit CSRF
   // check does not apply to it.
   '/api/v1/demo/access',
+  // Public demo link: anonymous (no session cookie to ride on) and it only
+  // creates a NEW isolated demo tenant, throttled per IP and capped per day.
+  '/api/v1/demo/probar',
   '/api/v1/webhooks/',
   '/api/v1/agent-actions',
 ];

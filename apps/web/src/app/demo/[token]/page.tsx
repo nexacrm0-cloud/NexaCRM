@@ -68,7 +68,10 @@ export default function DemoAccessPage() {
     return (
       <AuthShell eyebrow="Demo Nexa" title="Tu demo ya no está disponible">
         <p className="text-ink-3 text-sm">{error}</p>
-        <Button className="mt-6 w-full" onClick={() => router.push('/login')}>
+        <Button className="mt-6 w-full" onClick={() => router.push('/probar')}>
+          Abrir una demo nueva
+        </Button>
+        <Button variant="outline" className="mt-3 w-full" onClick={() => router.push('/login')}>
           Ir al login
         </Button>
         <p className="eyebrow text-ink-3 mt-4 text-center">

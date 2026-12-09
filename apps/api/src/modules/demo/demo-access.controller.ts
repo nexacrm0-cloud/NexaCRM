@@ -12,6 +12,25 @@ const createDemoAccessSchema = z.object({
   contactName: z.string().min(1).max(80).optional(),
 });
 
+// Campaign / channel tag ("instagram", "sabueso", "chasqui"...) and an
+// optional Instagram handle. Both end up in the tenant NAME, so they are
+// strictly whitelisted.
+const publicDemoSchema = z.object({
+  origen: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9-]{1,30}$/)
+    .optional()
+    .catch(undefined),
+  usuario: z
+    .string()
+    .trim()
+    .regex(/^@?[A-Za-z0-9._]{1,30}$/)
+    .optional()
+    .catch(undefined),
+});
+
 const demoTokenParamSchema = z.object({
   token: z.string().min(20).max(2000),
 });
@@ -39,6 +58,30 @@ export class DemoAccessController {
   ) {
     const grant = await this.demoAccessService.createDemoAccess(body);
     return { success: true, data: grant };
+  }
+
+  /**
+   * The FIXED public demo link (`/probar` on the web): every visit opens a
+   * brand-new, isolated 7 day demo tenant and returns the one-click path.
+   *
+   * Public on purpose — it is the link of the Instagram auto-DM and of the
+   * campaigns — so it is throttled hard per IP (3 per hour) and capped per
+   * day in the service.
+   */
+  @Post('probar')
+  @Throttle({ default: { limit: 3, ttl: 60 * 60_000 } })
+  async openPublicDemo(
+    @Body(new ZodPipe(publicDemoSchema)) body: { origen?: string; usuario?: string },
+  ) {
+    const demo = await this.demoAccessService.createPublicDemo(body ?? {});
+    return { success: true, data: demo };
+  }
+
+  /** Sales tool: the per-prospect demos that are still open. */
+  @Get('prospectos')
+  @UseGuards(InternalApiKeyGuard)
+  async listProspects() {
+    return { success: true, data: await this.demoAccessService.listProspectDemos() };
   }
 
   /**

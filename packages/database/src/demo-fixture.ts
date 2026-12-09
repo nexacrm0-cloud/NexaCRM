@@ -1411,3 +1411,56 @@ export async function resetDemoTenant(
     { timeout: 120_000, maxWait: 20_000 },
   );
 }
+
+/**
+ * Slug prefix of every PER-PROSPECT demo tenant (the sales link and the public
+ * "/probar" link both build `demo-<name>-<hex>`). The shared demo tenant
+ * (`nexa-demo`) never starts with it.
+ */
+export const PROSPECT_DEMO_SLUG_PREFIX = 'demo-';
+
+export function isProspectDemoSlug(slug: string): boolean {
+  return slug !== DEMO_ORG_SLUG && slug.startsWith(PROSPECT_DEMO_SLUG_PREFIX);
+}
+
+/**
+ * Deletes a per-prospect demo tenant for good: its data, its users and the
+ * organization row itself.
+ *
+ * Re-seeding an expired prospect demo (what the shared demo does) would keep
+ * every prospect tenant alive forever; with a public link that is an
+ * unbounded number of tenants. Only demo tenants whose slug is a prospect
+ * slug can be deleted here — a real customer tenant is refused.
+ *
+ * Returns false when another process holds the lock (or the tenant is gone).
+ */
+export async function deleteProspectDemoTenant(
+  client: PrismaClient,
+  organizationId: string,
+): Promise<boolean> {
+  return client.$transaction(
+    async (tx) => {
+      const org = await tx.organization.findUnique({
+        where: { id: organizationId },
+        select: { id: true, slug: true, isDemo: true },
+      });
+      if (!org) return false;
+      if (!org.isDemo || !isProspectDemoSlug(org.slug)) {
+        throw new Error(`Se rechazó borrar "${org.slug}": no es una demo de prospecto.`);
+      }
+
+      const lockRows = await tx.$queryRawUnsafe<{ locked: boolean }[]>(
+        `SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked`,
+        `nexa:demo:reset:${org.id}`,
+      );
+      if (!lockRows[0]?.locked) return false;
+
+      // Same ordered wipe as a reset, keeping NO account, then the org row.
+      await wipeDemoTenant(tx, org.id, []);
+      await tx.user.deleteMany({ where: { organizationId: org.id } });
+      await tx.organization.delete({ where: { id: org.id } });
+      return true;
+    },
+    { timeout: 120_000, maxWait: 20_000 },
+  );
+}

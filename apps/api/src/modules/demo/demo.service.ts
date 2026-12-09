@@ -3,6 +3,7 @@ import {
   DEMO_ORG_SLUG,
   DemoFixtureResult,
   PrismaService,
+  deleteProspectDemoTenant,
   demoExpiryFromNow,
   resetDemoTenant,
 } from '@nexa/database';
@@ -50,6 +51,15 @@ export class DemoService {
     }
 
     return result;
+  }
+
+  /**
+   * Deletes an expired per-prospect demo tenant for good (see
+   * `deleteProspectDemoTenant`). Returns false when another replica holds
+   * the lock.
+   */
+  async deleteProspectDemo(organizationId: string): Promise<boolean> {
+    return deleteProspectDemoTenant(this.prisma, organizationId);
   }
 
   async getDemoStatus(organizationId: string) {
