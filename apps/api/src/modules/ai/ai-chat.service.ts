@@ -17,7 +17,10 @@ export class AiChatService {
   private readonly maxTokens: number;
 
   constructor(private readonly contextBuilder: AiContextBuilderService) {
-    this.baseUrl = (process.env.LLM_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+    this.baseUrl = (process.env.LLM_BASE_URL || 'https://api.groq.com/openai/v1').replace(
+      /\/+$/,
+      '',
+    );
     this.apiKey = process.env.LLM_API_KEY || '';
     this.model = process.env.LLM_MODEL || 'openai/gpt-oss-20b';
     this.maxTokens = parseInt(process.env.LLM_MAX_TOKENS || '512', 10);
@@ -31,7 +34,12 @@ export class AiChatService {
     }
 
     if (!this.enabled) {
-      return { data: { message: 'El chat con IA está deshabilitado. Configurá LLM_ENABLED=true y LLM_API_KEY en el servidor.' } };
+      return {
+        data: {
+          message:
+            'El chat con IA está deshabilitado. Configurá LLM_ENABLED=true y LLM_API_KEY en el servidor.',
+        },
+      };
     }
 
     const context = await this.fetchContext(query, user);
@@ -42,7 +50,11 @@ export class AiChatService {
       response = await this.callLLM(systemPrompt, sanitized);
     } catch (error: unknown) {
       this.logger.error(`LLM call failed: ${error instanceof Error ? error.message : error}`);
-      return { data: { message: 'No se pudo obtener respuesta del modelo. Intentá de nuevo en unos segundos.' } };
+      return {
+        data: {
+          message: 'No se pudo obtener respuesta del modelo. Intentá de nuevo en unos segundos.',
+        },
+      };
     }
 
     const validated = this.validateOutput(response);
@@ -92,7 +104,10 @@ DATOS DEL NEGOCIO (snapshot actual, solo lectura):
 ${context}`;
   }
 
-  private async fetchContext(query: string, user: { id: string; organizationId: string; role: string }): Promise<string> {
+  private async fetchContext(
+    query: string,
+    user: { id: string; organizationId: string; role: string },
+  ): Promise<string> {
     try {
       const contextBundle = await this.contextBuilder.buildContext(query, user as any);
       let context = contextBundle.naturalLanguage;
@@ -110,7 +125,7 @@ ${context}`;
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.apiKey}`,
+        Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify({
         model: this.model,
@@ -136,7 +151,7 @@ ${context}`;
 
   private validateOutput(response: string): string {
     let cleaned = response.replace(/!\[.*?\]\(.*?\)/g, '');
-    cleaned = cleaned.replace(/\[([^\]]+)\]\(https?:\/\/[^\)]+\)/g, '$1');
+    cleaned = cleaned.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1');
     cleaned = cleaned.replace(/https?:\/\/[^\s)]+/g, '');
     if (cleaned.length > 2000) {
       cleaned = cleaned.slice(0, 2000) + '...';
