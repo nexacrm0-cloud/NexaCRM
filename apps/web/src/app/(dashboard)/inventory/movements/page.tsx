@@ -16,29 +16,33 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { useFormatCurrency } from '@/hooks/use-format-currency';
 import {
   ChevronLeft,
   ChevronRight,
   ArrowUp,
   ArrowDown,
   Settings2,
+  Lock,
+  Undo2,
   Package,
   Activity as ActivityIcon,
 } from 'lucide-react';
 
+type MovementType = 'IN' | 'OUT' | 'ADJUST' | 'RESERVE' | 'RELEASE';
+
 type Movement = {
   id: string;
-  type: 'IN' | 'OUT' | 'ADJUST';
+  type: MovementType;
   quantity: number;
-  previousStock: number;
-  newStock: number;
+  /** Null on movements older than the stock snapshot. */
+  previousStock: number | null;
+  newStock: number | null;
   reason: string | null;
   reference: string | null;
   createdAt: string;
   product: { id: string; name: string; sku: string };
   productVariant: { id: string; name: string | null; sku: string | null } | null;
-  createdBy: { id: string; firstName: string; lastName: string };
+  createdBy: { id: string; firstName: string; lastName: string } | null;
 };
 
 type Response = {
@@ -55,12 +59,26 @@ const typeConfig = {
     icon: Settings2,
     tone: 'text-amber-700',
   },
+  RESERVE: { label: 'Reserva', variant: 'secondary' as const, icon: Lock, tone: 'text-amber-700' },
+  RELEASE: {
+    label: 'Devolución',
+    variant: 'default' as const,
+    icon: Undo2,
+    tone: 'text-emerald-700',
+  },
 };
+
+/** Signed change in stock; null when only the final count is known. */
+function stockDelta(m: Movement): number | null {
+  if (m.previousStock !== null && m.newStock !== null) return m.newStock - m.previousStock;
+  if (m.type === 'IN' || m.type === 'RELEASE') return m.quantity;
+  if (m.type === 'OUT') return -m.quantity;
+  return null;
+}
 
 export default function MovementsPage() {
   const [page, setPage] = useState(1);
-  const [typeFilter, setTypeFilter] = useState<'all' | 'IN' | 'OUT' | 'ADJUST'>('all');
-  const formatCurrency = useFormatCurrency();
+  const [typeFilter, setTypeFilter] = useState<'all' | MovementType>('all');
 
   const { data, isLoading, isError, error, refetch } = useQuery<Response>({
     queryKey: ['movements', page, typeFilter],
@@ -76,7 +94,9 @@ export default function MovementsPage() {
   const meta = data?.meta;
 
   const totalIn =
-    data?.data.filter((m) => m.type === 'IN').reduce((sum, m) => sum + m.quantity, 0) ?? 0;
+    data?.data
+      .filter((m) => m.type === 'IN' || m.type === 'RELEASE')
+      .reduce((sum, m) => sum + m.quantity, 0) ?? 0;
   const totalOut =
     data?.data.filter((m) => m.type === 'OUT').reduce((sum, m) => sum + m.quantity, 0) ?? 0;
 
@@ -105,7 +125,13 @@ export default function MovementsPage() {
       </div>
 
       <div className="flex items-center gap-3">
-        <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as any)}>
+        <Select
+          value={typeFilter}
+          onValueChange={(v) => {
+            setTypeFilter(v as 'all' | MovementType);
+            setPage(1);
+          }}
+        >
           <SelectTrigger className="w-[200px]">
             <SelectValue />
           </SelectTrigger>
@@ -114,6 +140,7 @@ export default function MovementsPage() {
             <SelectItem value="IN">Solo entradas</SelectItem>
             <SelectItem value="OUT">Solo salidas</SelectItem>
             <SelectItem value="ADJUST">Solo ajustes</SelectItem>
+            <SelectItem value="RELEASE">Solo devoluciones</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -147,7 +174,7 @@ export default function MovementsPage() {
               {movements.map((m) => {
                 const cfg = typeConfig[m.type];
                 const Icon = cfg.icon;
-                const delta = m.newStock - m.previousStock;
+                const delta = stockDelta(m);
                 return (
                   <div
                     key={m.id}
@@ -155,7 +182,7 @@ export default function MovementsPage() {
                   >
                     <div
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                        m.type === 'IN'
+                        m.type === 'IN' || m.type === 'RELEASE'
                           ? 'bg-emerald-50'
                           : m.type === 'OUT'
                             ? 'bg-red-50'
@@ -181,7 +208,9 @@ export default function MovementsPage() {
                         <span>{new Date(m.createdAt).toLocaleString('es-AR')}</span>
                         <span>·</span>
                         <span>
-                          {m.createdBy.firstName} {m.createdBy.lastName}
+                          {m.createdBy
+                            ? `${m.createdBy.firstName} ${m.createdBy.lastName}`
+                            : 'Automático'}
                         </span>
                         {m.reason && (
                           <>
@@ -193,12 +222,13 @@ export default function MovementsPage() {
                     </div>
                     <div className="shrink-0 text-right">
                       <p className={`font-fraunces tabular text-lg font-bold ${cfg.tone}`}>
-                        {delta > 0 ? '+' : ''}
-                        {delta}
+                        {delta === null ? `= ${m.quantity}` : `${delta > 0 ? '+' : ''}${delta}`}
                       </p>
-                      <p className="text-muted-foreground text-[11px]">
-                        {m.previousStock} → {m.newStock}
-                      </p>
+                      {m.previousStock !== null && m.newStock !== null && (
+                        <p className="text-muted-foreground text-[11px]">
+                          {m.previousStock} → {m.newStock}
+                        </p>
+                      )}
                     </div>
                   </div>
                 );

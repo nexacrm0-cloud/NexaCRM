@@ -86,6 +86,7 @@ export class QuotesService {
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         discount: item.discount || 0,
+        productId: item.productId || null,
         productVariantId: item.productVariantId || null,
         total: lineTotal,
       };
@@ -128,6 +129,7 @@ export class QuotesService {
                 quantity: item.quantity,
                 unitPrice: item.unitPrice,
                 discount: item.discount || 0,
+                productId: item.productId || null,
                 productVariantId: item.productVariantId || null,
                 total: lineTotal,
               };
@@ -185,6 +187,7 @@ export class QuotesService {
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           discount: item.discount || 0,
+          productId: item.productId || null,
           productVariantId: item.productVariantId || null,
           total: lineTotal,
         };
@@ -202,8 +205,9 @@ export class QuotesService {
       if (existing.status !== 'DRAFT')
         throw new BadRequestException('Solo se pueden editar presupuestos en borrador');
 
-      const finalTaxRate = data.taxRate ?? existing.taxRate;
-      const finalSubtotal = updateData.subtotal ?? existing.subtotal;
+      // Number(): a Decimal + number would concatenate as strings.
+      const finalTaxRate = Number(data.taxRate ?? existing.taxRate);
+      const finalSubtotal = Number(updateData.subtotal ?? existing.subtotal);
       const taxAmount = finalSubtotal * (finalTaxRate / 100);
       if (updateData.subtotal !== undefined || data.taxRate !== undefined) {
         updateData.taxAmount = taxAmount;

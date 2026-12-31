@@ -29,7 +29,7 @@ export class StockController {
       page: number;
       limit: number;
       productId?: string;
-      type?: 'IN' | 'OUT' | 'ADJUST';
+      type?: 'IN' | 'OUT' | 'ADJUST' | 'RESERVE' | 'RELEASE';
     },
   ) {
     return this.stockService.listAllMovements(user.organizationId, query);

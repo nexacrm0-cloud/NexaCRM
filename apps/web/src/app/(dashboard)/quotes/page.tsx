@@ -112,7 +112,10 @@ type QuoteDetail = {
     description: string;
     quantity: number;
     unitPrice: number;
+    discount: number;
     total: number;
+    productId: string | null;
+    productVariantId: string | null;
   }>;
 };
 
@@ -236,12 +239,16 @@ export default function QuotesPage() {
         title: quoteDetail.title,
         notes: quoteDetail.notes || '',
         terms: quoteDetail.terms || '',
-        taxRate: quoteDetail.taxRate,
+        taxRate: Number(quoteDetail.taxRate),
         validUntil: quoteDetail.validUntil || '',
         items: quoteDetail.items.map((i) => ({
           description: i.description,
-          quantity: i.quantity,
-          unitPrice: i.unitPrice,
+          // Decimals travel as strings; keep the product link so stock is drained.
+          quantity: Number(i.quantity),
+          unitPrice: Number(i.unitPrice),
+          discount: Number(i.discount),
+          productId: i.productId ?? '',
+          productVariantId: i.productVariantId ?? '',
         })),
       });
     }
@@ -349,11 +356,20 @@ export default function QuotesPage() {
                                   form.setValue(`items.${index}.productVariantId`, v?.id ?? '', {
                                     shouldDirty: true,
                                   });
+                                  form.setValue(`items.${index}.productId`, product.id, {
+                                    shouldDirty: true,
+                                  });
                                   setProductSelections((prev) => ({
                                     ...prev,
                                     [index]: { product, variant: v },
                                   }));
                                 } else {
+                                  form.setValue(`items.${index}.productVariantId`, '', {
+                                    shouldDirty: true,
+                                  });
+                                  form.setValue(`items.${index}.productId`, product.id, {
+                                    shouldDirty: true,
+                                  });
                                   setProductSelections((prev) => ({
                                     ...prev,
                                     [index]: { product, variant: null },
@@ -377,6 +393,9 @@ export default function QuotesPage() {
                                 form.setValue(`items.${index}.productVariantId`, variant.id, {
                                   shouldDirty: true,
                                 });
+                                form.setValue(`items.${index}.productId`, product.id, {
+                                  shouldDirty: true,
+                                });
                                 setProductSelections((prev) => ({
                                   ...prev,
                                   [index]: { product, variant },
@@ -388,6 +407,9 @@ export default function QuotesPage() {
                                 });
                                 form.setValue(`items.${index}.unitPrice`, 0, { shouldDirty: true });
                                 form.setValue(`items.${index}.productVariantId`, '', {
+                                  shouldDirty: true,
+                                });
+                                form.setValue(`items.${index}.productId`, '', {
                                   shouldDirty: true,
                                 });
                                 setProductSelections((prev) => {
@@ -437,6 +459,9 @@ export default function QuotesPage() {
                                 form.setValue(`items.${index}.productVariantId`, variant.id, {
                                   shouldDirty: true,
                                 });
+                                form.setValue(`items.${index}.productId`, sel.product.id, {
+                                  shouldDirty: true,
+                                });
                                 setProductSelections((prev) => ({
                                   ...prev,
                                   [index]: { product: sel.product, variant },
@@ -482,7 +507,9 @@ export default function QuotesPage() {
                           description: '',
                           quantity: 1,
                           unitPrice: 0,
+                          discount: 0,
                           productVariantId: '',
+                          productId: '',
                         } as any)
                       }
                     >
@@ -755,11 +782,20 @@ export default function QuotesPage() {
                               editForm.setValue(`items.${index}.productVariantId`, v?.id ?? '', {
                                 shouldDirty: true,
                               });
+                              editForm.setValue(`items.${index}.productId`, product.id, {
+                                shouldDirty: true,
+                              });
                               setEditProductSelections((prev) => ({
                                 ...prev,
                                 [index]: { product, variant: v },
                               }));
                             } else {
+                              editForm.setValue(`items.${index}.productVariantId`, '', {
+                                shouldDirty: true,
+                              });
+                              editForm.setValue(`items.${index}.productId`, product.id, {
+                                shouldDirty: true,
+                              });
                               setEditProductSelections((prev) => ({
                                 ...prev,
                                 [index]: { product, variant: null },
@@ -781,6 +817,9 @@ export default function QuotesPage() {
                             editForm.setValue(`items.${index}.productVariantId`, variant.id, {
                               shouldDirty: true,
                             });
+                            editForm.setValue(`items.${index}.productId`, product.id, {
+                              shouldDirty: true,
+                            });
                             setEditProductSelections((prev) => ({
                               ...prev,
                               [index]: { product, variant },
@@ -792,6 +831,9 @@ export default function QuotesPage() {
                             });
                             editForm.setValue(`items.${index}.unitPrice`, 0, { shouldDirty: true });
                             editForm.setValue(`items.${index}.productVariantId`, '', {
+                              shouldDirty: true,
+                            });
+                            editForm.setValue(`items.${index}.productId`, '', {
                               shouldDirty: true,
                             });
                             setEditProductSelections((prev) => {
@@ -841,6 +883,9 @@ export default function QuotesPage() {
                             editForm.setValue(`items.${index}.productVariantId`, variant.id, {
                               shouldDirty: true,
                             });
+                            editForm.setValue(`items.${index}.productId`, sel.product.id, {
+                              shouldDirty: true,
+                            });
                             setEditProductSelections((prev) => ({
                               ...prev,
                               [index]: { product: sel.product, variant },
@@ -886,7 +931,9 @@ export default function QuotesPage() {
                       description: '',
                       quantity: 1,
                       unitPrice: 0,
+                      discount: 0,
                       productVariantId: '',
+                      productId: '',
                     } as any)
                   }
                 >

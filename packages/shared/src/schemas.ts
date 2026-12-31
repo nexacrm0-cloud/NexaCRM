@@ -353,6 +353,8 @@ export const createProductCategorySchema = z.object({
     .or(z.literal('')),
 });
 
+export const updateProductCategorySchema = createProductCategorySchema.partial();
+
 const productVariantInputSchema = z.object({
   sku: z.string().max(100).optional(),
   name: z.string().max(255).optional(),
@@ -380,8 +382,14 @@ export const createProductSchema = z.object({
   variants: z.array(productVariantInputSchema).max(100).optional(),
 });
 
+// `stock` is deliberately not editable here: it only changes through stock
+// movements, so every change leaves a trace.
 export const updateProductSchema = createProductSchema
-  .omit({ sku: true, variants: true })
+  .omit({ stock: true, variants: true })
+  .extend({
+    minStock: z.number().int().min(0).max(1_000_000_000).nullable(),
+    maxStock: z.number().int().min(0).max(1_000_000_000).nullable(),
+  })
   .partial();
 
 export const addProductVariantSchema = productVariantInputSchema;
@@ -390,7 +398,7 @@ export const stockMovementQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(20),
   productId: z.string().optional(),
-  type: z.enum(['IN', 'OUT', 'ADJUST']).optional(),
+  type: z.enum(['IN', 'OUT', 'ADJUST', 'RESERVE', 'RELEASE']).optional(),
 });
 
 export const productsQuerySchema = z.object({
@@ -401,13 +409,19 @@ export const productsQuerySchema = z.object({
   status: z.enum(['all', 'active', 'lowStock']).optional(),
 });
 
-export const recordStockMovementSchema = z.object({
-  type: z.enum(['IN', 'OUT', 'ADJUST']),
-  quantity: z.number().int().positive().max(1_000_000_000),
-  variantId: z.string().nullable().optional(),
-  reason: z.string().max(500).optional().or(z.literal('')),
-  reference: z.string().max(255).optional().or(z.literal('')),
-});
+export const recordStockMovementSchema = z
+  .object({
+    type: z.enum(['IN', 'OUT', 'ADJUST']),
+    quantity: z.number().int().min(0).max(1_000_000_000),
+    variantId: z.string().nullable().optional(),
+    reason: z.string().max(500).optional().or(z.literal('')),
+    reference: z.string().max(255).optional().or(z.literal('')),
+  })
+  // ADJUST sets the final stock, so 0 is a valid count there.
+  .refine((m) => m.type === 'ADJUST' || m.quantity > 0, {
+    message: 'La cantidad debe ser mayor a 0',
+    path: ['quantity'],
+  });
 
 export const updateSupportStatusSchema = z.object({
   status: z.nativeEnum(SupportStatus),

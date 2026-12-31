@@ -19,6 +19,7 @@ import { AuthenticatedUser } from '../../common/interfaces/auth.interface';
 import {
   UserRole,
   createProductCategorySchema,
+  updateProductCategorySchema,
   createProductSchema,
   updateProductSchema,
   addProductVariantSchema,
@@ -51,6 +52,28 @@ export class ProductsController {
     @Body(new ZodPipe(createProductCategorySchema)) body: { name: string; color?: string },
   ) {
     return this.productsService.createCategory(user.organizationId, body.name, body.color);
+  }
+
+  @Patch('categories/:id')
+  @Roles(UserRole.ADMIN, UserRole.OWNER)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  async updateCategory(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param(new ZodPipe(idParamSchema)) params: { id: string },
+    @Body(new ZodPipe(updateProductCategorySchema)) body: { name?: string; color?: string },
+  ) {
+    return this.productsService.updateCategory(user.organizationId, params.id, body);
+  }
+
+  @Delete('categories/:id')
+  @Roles(UserRole.ADMIN, UserRole.OWNER)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  async removeCategory(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param(new ZodPipe(idParamSchema)) params: { id: string },
+  ) {
+    await this.productsService.removeCategory(user.organizationId, params.id);
+    return { success: true };
   }
 
   @Get()

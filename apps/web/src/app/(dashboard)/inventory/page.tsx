@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api-client';
 import { toast } from '@/hooks/use-toast';
@@ -17,7 +18,6 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
   DialogFooter,
 } from '@/components/ui/dialog';
 import {
@@ -40,7 +40,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useForm, useFieldArray } from 'react-hook-form';
+import { useForm, type UseFormReturn } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
@@ -49,55 +49,72 @@ import {
   Trash2,
   Edit,
   Package,
-  DollarSign,
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Sliders,
+  Tags,
 } from 'lucide-react';
-import { Stamp } from '@/components/ui/stamp';
 import { StockAdjustDialog } from '@/components/inventory/stock-adjust-dialog';
+import {
+  CategoryDot,
+  CategoryManagerDialog,
+  useCategories,
+} from '@/components/inventory/category-manager';
+import { CategorySelect } from '@/components/inventory/category-select';
 
-const createProductSchema = z.object({
-  sku: z.string().min(1, 'SKU requerido'),
-  name: z.string().min(1, 'Nombre requerido'),
-  description: z.string().optional(),
-  price: z.number().min(0, 'Precio debe ser >= 0'),
-  cost: z.number().min(0, 'Costo debe ser >= 0').optional(),
-  unit: z.string().optional(),
-  trackStock: z.boolean().default(true),
-  stock: z.number().min(0).default(0),
-  minStock: z.number().min(0).optional(),
-  maxStock: z.number().min(0).optional(),
-  categoryId: z.string().optional(),
-  isActive: z.boolean().default(true),
-  variants: z
-    .array(
-      z.object({
-        sku: z.string().optional(),
-        name: z.string().optional(),
-        attributes: z.record(z.string()).optional(),
-        price: z.number().min(0).optional(),
-        stock: z.number().min(0).default(0),
-        minStock: z.number().min(0).optional(),
-        maxStock: z.number().min(0).optional(),
-      }),
-    )
-    .optional(),
+const MAX = 1_000_000_000;
+const money = (label: string) =>
+  z
+    .number({ invalid_type_error: `${label} requerido`, required_error: `${label} requerido` })
+    .min(0, `${label} debe ser >= 0`)
+    .max(MAX);
+const units = z.number().int('Debe ser un número entero').min(0, 'Debe ser >= 0').max(MAX);
+
+const productFormSchema = z.object({
+  sku: z.string().trim().min(1, 'SKU requerido').max(100),
+  name: z.string().trim().min(1, 'Nombre requerido').max(255),
+  description: z.string().max(5000),
+  price: money('Precio'),
+  cost: money('Costo').nullable(),
+  unit: z.string().max(50),
+  trackStock: z.boolean(),
+  stock: units.nullable(),
+  minStock: units.nullable(),
+  maxStock: units.nullable(),
+  categoryId: z.string(),
+  isActive: z.boolean(),
 });
 
-const updateProductSchema = createProductSchema.partial();
+type ProductForm = z.infer<typeof productFormSchema>;
 
-type CreateProductInput = z.infer<typeof createProductSchema>;
-type UpdateProductInput = z.infer<typeof updateProductSchema>;
+const EMPTY_PRODUCT: Partial<ProductForm> = {
+  sku: '',
+  name: '',
+  description: '',
+  price: undefined,
+  cost: null,
+  unit: '',
+  trackStock: true,
+  stock: 0,
+  minStock: null,
+  maxStock: null,
+  categoryId: '',
+  isActive: true,
+};
+
+/** An empty number input means "not set", never NaN. */
+const toNumberOrNull = (value: unknown) =>
+  value === '' || value === null || value === undefined ? null : Number(value);
 
 type Product = {
   id: string;
   sku: string;
   name: string;
   description: string | null;
-  price: number;
-  cost: number;
+  // Decimals travel as strings.
+  price: number | string;
+  cost: number | string;
   unit: string | null;
   trackStock: boolean;
   stock: number;
@@ -105,7 +122,7 @@ type Product = {
   maxStock: number | null;
   categoryId: string | null;
   isActive: boolean;
-  category: { id: string; name: string; color: string } | null;
+  category: { id: string; name: string; color: string | null } | null;
   variants: Array<{
     id: string;
     name: string | null;
@@ -135,7 +152,16 @@ type DashboardData = {
     lowStock: number;
     inventoryValue: number;
     potentialRevenue: number;
+    withoutCost: number;
   };
+  byCategory: Array<{
+    id: string | null;
+    name: string;
+    color: string | null;
+    products: number;
+    units: number;
+    value: number;
+  }>;
   lowStock: Array<{
     id: string;
     sku: string;
@@ -147,13 +173,6 @@ type DashboardData = {
   topMovers: Array<{ id: string; sku: string; name: string; movedQuantity: number }>;
 };
 
-type Category = {
-  id: string;
-  name: string;
-  slug: string;
-  color: string | null;
-};
-
 function InventoryDashboard({
   dashboard,
   formatCurrency,
@@ -161,7 +180,8 @@ function InventoryDashboard({
   dashboard: DashboardData;
   formatCurrency: (n: number) => string;
 }) {
-  const { summary, lowStock, topMovers } = dashboard;
+  const { summary, lowStock, topMovers, byCategory } = dashboard;
+  const hasCategories = byCategory.some((c) => c.id !== null);
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
       <Card className="p-4">
@@ -171,6 +191,7 @@ function InventoryDashboard({
         </p>
         <p className="eyebrow text-ink-3 mt-2">
           Revenue potencial {formatCurrency(summary.potentialRevenue)}
+          {summary.withoutCost > 0 && ` · ${summary.withoutCost} sin costo cargado`}
         </p>
       </Card>
       <Card className="p-4">
@@ -204,7 +225,7 @@ function InventoryDashboard({
         <p className="eyebrow text-ink-3 mt-2">por debajo del mínimo</p>
       </Card>
 
-      {(lowStock.length > 0 || topMovers.length > 0) && (
+      {(lowStock.length > 0 || topMovers.length > 0 || hasCategories) && (
         <div className="grid gap-3 md:col-span-2 md:grid-cols-2 xl:col-span-4">
           <Card>
             <CardHeader className="pb-3">
@@ -262,30 +283,149 @@ function InventoryDashboard({
               )}
             </CardContent>
           </Card>
+
+          {hasCategories && (
+            <Card className="md:col-span-2">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Stock por categoría (a costo)</CardTitle>
+              </CardHeader>
+              <CardContent className="pt-0">
+                <table className="tabular w-full text-sm">
+                  <tbody>
+                    {byCategory.map((c) => (
+                      <tr key={c.id ?? 'none'} className="border-ink/8 border-t first:border-t-0">
+                        <td className="py-2 pr-2">
+                          <span className="flex items-center gap-2">
+                            <CategoryDot color={c.color} />
+                            {c.name}
+                          </span>
+                        </td>
+                        <td className="text-ink-3 px-2 py-2 text-right">
+                          {c.products} producto{c.products === 1 ? '' : 's'}
+                        </td>
+                        <td className="text-ink-3 px-2 py-2 text-right">{c.units} u.</td>
+                        <td className="py-2 pl-2 text-right font-medium">
+                          {formatCurrency(c.value)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
     </div>
   );
 }
 
+function FieldError({ message }: { message?: string }) {
+  if (!message) return null;
+  return <p className="text-destructive text-sm">{message}</p>;
+}
+
+/** Fields shared by the create and edit dialogs. */
+function ProductFields({
+  form,
+  idPrefix,
+  stockField,
+}: {
+  form: UseFormReturn<ProductForm>;
+  idPrefix: string;
+  stockField: React.ReactNode;
+}) {
+  const { errors } = form.formState;
+  const id = (name: string) => `${idPrefix}-${name}`;
+
+  const text = (name: 'sku' | 'name' | 'description' | 'unit', label: string, className = '') => (
+    <div className={`space-y-2 ${className}`}>
+      <Label htmlFor={id(name)}>{label}</Label>
+      <Input id={id(name)} {...form.register(name)} />
+      <FieldError message={errors[name]?.message} />
+    </div>
+  );
+  const number = (
+    name: 'price' | 'cost' | 'minStock' | 'maxStock',
+    label: string,
+    step: string,
+  ) => (
+    <div className="space-y-2">
+      <Label htmlFor={id(name)}>{label}</Label>
+      <Input
+        id={id(name)}
+        type="number"
+        step={step}
+        min="0"
+        {...form.register(name, { setValueAs: toNumberOrNull })}
+      />
+      <FieldError message={errors[name]?.message} />
+    </div>
+  );
+  const checkbox = (name: 'trackStock' | 'isActive', label: string) => (
+    <div className="flex items-center gap-2">
+      <Input id={id(name)} type="checkbox" {...form.register(name)} className="h-4 w-4" />
+      <Label htmlFor={id(name)}>{label}</Label>
+    </div>
+  );
+
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      {text('sku', 'SKU *')}
+      {text('name', 'Nombre *')}
+      {text('description', 'Descripción', 'sm:col-span-2')}
+      <div className="space-y-2 sm:col-span-2">
+        <Label htmlFor={id('categoryId')}>Categoría</Label>
+        <CategorySelect
+          id={id('categoryId')}
+          value={form.watch('categoryId')}
+          onChange={(v) => form.setValue('categoryId', v, { shouldDirty: true })}
+        />
+      </div>
+      {number('price', 'Precio *', '0.01')}
+      {number('cost', 'Costo', '0.01')}
+      {text('unit', 'Unidad')}
+      {stockField}
+      {number('minStock', 'Stock mínimo', '1')}
+      {number('maxStock', 'Stock máximo', '1')}
+      {checkbox('trackStock', 'Seguir stock')}
+      {checkbox('isActive', 'Activo')}
+    </div>
+  );
+}
+
 export default function InventoryPage() {
+  return (
+    <Suspense fallback={null}>
+      <Inventory />
+    </Suspense>
+  );
+}
+
+function Inventory() {
   const [open, setOpen] = useState(false);
-  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [managingCategories, setManagingCategories] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
   const [page, setPage] = useState(1);
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'lowStock'>('all');
   const [search, setSearch] = useState('');
-  const [categoryId, setCategoryId] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const formatCurrency = useFormatCurrency();
-  const { canCreate, canEdit, canDelete } = usePermissions();
+  // The API only lets Admin/Owner write inventory.
+  const { isAdmin: canManage } = usePermissions();
+  const categories = useCategories();
 
-  // Read categoryId from URL (?categoryId=xxx) so the sidebar can deep-link categories.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    setCategoryId(params.get('categoryId'));
-  }, []);
+  // The URL holds the category filter, so the sidebar links and this page agree.
+  const router = useRouter();
+  const categoryId = useSearchParams().get('categoryId');
+  const [pagedCategory, setPagedCategory] = useState(categoryId);
+  if (pagedCategory !== categoryId) {
+    setPagedCategory(categoryId);
+    setPage(1);
+  }
+  const filterByCategory = (id: string | null) =>
+    router.replace(id ? `/inventory?categoryId=${id}` : '/inventory', { scroll: false });
 
   const { data, isLoading, isError, error, refetch } = useQuery<ProductsResponse>({
     queryKey: ['products', page, filterStatus, search, categoryId],
@@ -297,12 +437,6 @@ export default function InventoryPage() {
         search: search || undefined,
         categoryId: categoryId || undefined,
       }),
-    enabled: categoryId !== undefined, // avoids SSR hydration mismatch on first render
-  });
-
-  const { data: categories } = useQuery<{ data: Category[] }>({
-    queryKey: ['categories'],
-    queryFn: () => api.get('/inventory/products/categories'),
   });
 
   const { data: dashboard } = useQuery<DashboardData>({
@@ -311,13 +445,27 @@ export default function InventoryPage() {
     refetchInterval: 60_000,
   });
 
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+    queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+    queryClient.invalidateQueries({ queryKey: ['categories'] });
+    queryClient.invalidateQueries({ queryKey: ['movements'] });
+  };
+
   const createMutation = useMutation({
-    mutationFn: (body: CreateProductInput) => api.post('/inventory/products', body),
+    mutationFn: (values: ProductForm) =>
+      api.post('/inventory/products', {
+        ...values,
+        cost: values.cost ?? 0,
+        stock: values.stock ?? 0,
+        minStock: values.minStock ?? undefined,
+        maxStock: values.maxStock ?? undefined,
+      }),
     onSuccess: () => {
       toast({ title: 'Producto creado', variant: 'success' });
-      queryClient.invalidateQueries({ queryKey: ['products'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+      invalidate();
       setOpen(false);
+      form.reset(EMPTY_PRODUCT);
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
@@ -325,13 +473,18 @@ export default function InventoryPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: UpdateProductInput }) =>
-      api.patch(`/inventory/products/${id}`, body),
+    // The current stock is not sent: it only changes through movements.
+    mutationFn: ({
+      id,
+      values: { stock: _stock, ...values },
+    }: {
+      id: string;
+      values: ProductForm;
+    }) => api.patch(`/inventory/products/${id}`, { ...values, cost: values.cost ?? 0 }),
     onSuccess: () => {
       toast({ title: 'Producto actualizado', variant: 'success' });
-      queryClient.invalidateQueries({ queryKey: ['products'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
-      setEditingProductId(null);
+      invalidate();
+      setEditingProduct(null);
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
@@ -342,63 +495,38 @@ export default function InventoryPage() {
     mutationFn: (id: string) => api.delete(`/inventory/products/${id}`),
     onSuccess: () => {
       toast({ title: 'Producto eliminado', variant: 'success' });
-      queryClient.invalidateQueries({ queryKey: ['products'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+      invalidate();
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
     },
   });
 
-  const form = useForm<CreateProductInput>({
-    resolver: zodResolver(createProductSchema),
-    defaultValues: {
-      trackStock: true,
-      stock: 0,
-      isActive: true,
-      variants: [],
-    },
+  const form = useForm<ProductForm>({
+    resolver: zodResolver(productFormSchema),
+    defaultValues: EMPTY_PRODUCT,
   });
-
-  const editForm = useForm<UpdateProductInput>({
-    resolver: zodResolver(updateProductSchema),
-  });
-
-  const { fields, append, remove } = useFieldArray({ control: form.control, name: 'variants' });
+  const editForm = useForm<ProductForm>({ resolver: zodResolver(productFormSchema) });
 
   const products = data?.data ?? [];
   const meta = data?.meta;
-
-  const handleCreateSubmit = (values: CreateProductInput) => {
-    createMutation.mutate(values);
-  };
-
-  const handleEditSubmit = (values: UpdateProductInput) => {
-    if (editingProductId) {
-      updateMutation.mutate({ id: editingProductId, body: values });
-    }
-  };
-
-  const handleDelete = (id: string) => {
-    deleteMutation.mutate(id);
-  };
 
   const openEdit = (product: Product) => {
     editForm.reset({
       sku: product.sku,
       name: product.name,
       description: product.description ?? '',
-      price: product.price,
-      cost: product.cost,
+      price: Number(product.price),
+      cost: Number(product.cost),
       unit: product.unit ?? '',
       trackStock: product.trackStock,
-      stock: product.stock,
-      minStock: product.minStock ?? undefined,
-      maxStock: product.maxStock ?? undefined,
-      categoryId: product.categoryId ?? undefined,
+      stock: null,
+      minStock: product.minStock,
+      maxStock: product.maxStock,
+      categoryId: product.categoryId ?? '',
       isActive: product.isActive,
     });
-    setEditingProductId(product.id);
+    setEditingProduct(product);
   };
 
   const getStockStatus = (product: Product) => {
@@ -430,138 +558,64 @@ export default function InventoryPage() {
         title="Inventario"
         description="Gestiona productos, variantes y stock"
         actions={
-          canCreate && (
-            <Dialog open={open} onOpenChange={setOpen}>
-              <DialogTrigger asChild>
-                <Button>
-                  <Plus className="mr-2 h-4 w-4" />
-                  Nuevo producto
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle>Crear producto</DialogTitle>
-                </DialogHeader>
-                <form onSubmit={form.handleSubmit(handleCreateSubmit)} className="space-y-4 p-4">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="sku">SKU *</Label>
-                      <Input id="sku" {...form.register('sku')} />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="name">Nombre *</Label>
-                      <Input id="name" {...form.register('name')} />
-                    </div>
-                    <div className="space-y-2 sm:col-span-2">
-                      <Label htmlFor="description">Descripción</Label>
-                      <Input id="description" {...form.register('description')} />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="price">Precio *</Label>
-                      <Input
-                        id="price"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        {...form.register('price', { valueAsNumber: true })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="cost">Costo</Label>
-                      <Input
-                        id="cost"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        {...form.register('cost', { valueAsNumber: true })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="unit">Unidad</Label>
-                      <Input id="unit" {...form.register('unit')} />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="categoryId">Categoría</Label>
-                      <Select
-                        onValueChange={(value) => form.setValue('categoryId', value || undefined)}
-                        defaultValue={form.watch('categoryId') || ''}
-                      >
-                        <SelectTrigger>
-                          <SelectValue placeholder="Seleccionar categoría" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="">Sin categoría</SelectItem>
-                          {categories?.data?.map((cat) => (
-                            <SelectItem key={cat.id} value={cat.id}>
-                              {cat.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="stock">Stock inicial</Label>
-                      <Input
-                        id="stock"
-                        type="number"
-                        min="0"
-                        step="1"
-                        {...form.register('stock', { valueAsNumber: true })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="minStock">Stock mínimo</Label>
-                      <Input
-                        id="minStock"
-                        type="number"
-                        min="0"
-                        step="1"
-                        {...form.register('minStock', { valueAsNumber: true })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="maxStock">Stock máximo</Label>
-                      <Input
-                        id="maxStock"
-                        type="number"
-                        min="0"
-                        step="1"
-                        {...form.register('maxStock', { valueAsNumber: true })}
-                      />
-                    </div>
-                    <div className="flex items-end space-y-2">
-                      <Label htmlFor="trackStock">Seguir stock</Label>
-                      <Input
-                        id="trackStock"
-                        type="checkbox"
-                        {...form.register('trackStock')}
-                        className="h-4 w-4"
-                      />
-                    </div>
-                    <div className="flex items-end space-y-2">
-                      <Label htmlFor="isActive">Activo</Label>
-                      <Input
-                        id="isActive"
-                        type="checkbox"
-                        {...form.register('isActive')}
-                        className="h-4 w-4"
-                      />
-                    </div>
-                  </div>
-                  <DialogFooter>
-                    <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                      Cancelar
-                    </Button>
-                    <Button type="submit" disabled={createMutation.isPending}>
-                      {createMutation.isPending ? 'Creando...' : 'Crear producto'}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
+          canManage && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => setManagingCategories(true)}>
+                <Tags className="mr-2 h-4 w-4" />
+                Categorías
+              </Button>
+              <Button onClick={() => setOpen(true)}>
+                <Plus className="mr-2 h-4 w-4" />
+                Nuevo producto
+              </Button>
+            </div>
           )
         }
       />
+
+      <CategoryManagerDialog
+        open={managingCategories}
+        onOpenChange={setManagingCategories}
+        onDeleted={(id) => id === categoryId && filterByCategory(null)}
+      />
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Crear producto</DialogTitle>
+          </DialogHeader>
+          <form
+            onSubmit={form.handleSubmit((values) => createMutation.mutate(values))}
+            className="space-y-4 p-4"
+          >
+            <ProductFields
+              form={form}
+              idPrefix="create"
+              stockField={
+                <div className="space-y-2">
+                  <Label htmlFor="create-stock">Stock inicial</Label>
+                  <Input
+                    id="create-stock"
+                    type="number"
+                    min="0"
+                    step="1"
+                    {...form.register('stock', { setValueAs: toNumberOrNull })}
+                  />
+                  <FieldError message={form.formState.errors.stock?.message} />
+                </div>
+              }
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={createMutation.isPending}>
+                {createMutation.isPending ? 'Creando...' : 'Crear producto'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <div className="flex flex-col gap-4 sm:flex-row">
         <div className="relative max-w-md flex-1">
@@ -569,13 +623,19 @@ export default function InventoryPage() {
           <Input
             placeholder="Buscar productos..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             className="pl-10"
           />
         </div>
         <Select
           value={filterStatus}
-          onValueChange={(value) => setFilterStatus(value as 'all' | 'active' | 'lowStock')}
+          onValueChange={(value) => {
+            setFilterStatus(value as 'all' | 'active' | 'lowStock');
+            setPage(1);
+          }}
         >
           <SelectTrigger className="w-[200px]">
             <SelectValue placeholder="Filtrar estado" />
@@ -586,6 +646,27 @@ export default function InventoryPage() {
             <SelectItem value="lowStock">Stock bajo</SelectItem>
           </SelectContent>
         </Select>
+        {categories.length > 0 && (
+          <Select
+            value={categoryId ?? 'all'}
+            onValueChange={(value) => filterByCategory(value === 'all' ? null : value)}
+          >
+            <SelectTrigger className="w-[200px]" aria-label="Filtrar por categoría">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Todas las categorías</SelectItem>
+              {categories.map((cat) => (
+                <SelectItem key={cat.id} value={cat.id}>
+                  <span className="flex items-center gap-2">
+                    <CategoryDot color={cat.color} />
+                    {cat.name}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       {dashboard && dashboard.summary.totalProducts > 0 && (
@@ -604,18 +685,25 @@ export default function InventoryPage() {
           ))}
         </div>
       ) : products.length === 0 ? (
-        <EmptyState
-          title="No hay productos"
-          description="Crea tu primer producto para empezar a gestionar el inventario"
-          action={
-            canCreate && (
-              <Button onClick={() => setOpen(true)}>
-                <Plus className="mr-2 h-4 w-4" />
-                Crear producto
-              </Button>
-            )
-          }
-        />
+        search || categoryId || filterStatus !== 'all' ? (
+          <EmptyState
+            title="Sin resultados"
+            description="Ningún producto coincide con los filtros elegidos"
+          />
+        ) : (
+          <EmptyState
+            title="No hay productos"
+            description="Crea tu primer producto para empezar a gestionar el inventario"
+            action={
+              canManage && (
+                <Button onClick={() => setOpen(true)}>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Crear producto
+                </Button>
+              )
+            }
+          />
+        )
       ) : (
         <>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -625,22 +713,21 @@ export default function InventoryPage() {
                 <Card key={product.id} className="flex flex-col p-4">
                   <div className="mb-2 flex items-start justify-between">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <CardTitle className="truncate">{product.name}</CardTitle>
-                        {product.category && (
-                          <Stamp color={product.category.color || 'default'} className="text-xs">
-                            {product.category.name}
-                          </Stamp>
-                        )}
-                      </div>
+                      <CardTitle className="truncate">{product.name}</CardTitle>
                       <CardEyebrow className="mt-1 text-xs">{product.sku}</CardEyebrow>
+                      {product.category && (
+                        <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
+                          <CategoryDot color={product.category.color} />
+                          <span className="truncate">{product.category.name}</span>
+                        </p>
+                      )}
                     </div>
                     <Badge variant={status.variant}>{status.label}</Badge>
                   </div>
 
                   <div className="mb-3 flex items-center justify-between">
                     <div className="font-fraunces text-xl font-bold">
-                      {formatCurrency(product.price)}
+                      {formatCurrency(Number(product.price))}
                     </div>
                     <div className="text-muted-foreground text-sm">
                       {product.trackStock ? (
@@ -664,7 +751,7 @@ export default function InventoryPage() {
                   )}
 
                   <div className="mt-auto flex items-center gap-1">
-                    {canEdit && (
+                    {canManage && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -674,7 +761,7 @@ export default function InventoryPage() {
                         <Edit className="h-4 w-4" />
                       </Button>
                     )}
-                    {canEdit && product.trackStock && (
+                    {canManage && product.trackStock && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -684,7 +771,7 @@ export default function InventoryPage() {
                         <Sliders className="h-4 w-4" />
                       </Button>
                     )}
-                    {canDelete && (
+                    {canManage && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button variant="ghost" size="icon" title="Eliminar">
@@ -701,7 +788,7 @@ export default function InventoryPage() {
                           <AlertDialogFooter>
                             <AlertDialogCancel>Cancelar</AlertDialogCancel>
                             <AlertDialogAction
-                              onClick={() => handleDelete(product.id)}
+                              onClick={() => deleteMutation.mutate(product.id)}
                               className="bg-destructive hover:bg-destructive/90"
                             >
                               Eliminar
@@ -742,126 +829,54 @@ export default function InventoryPage() {
         </>
       )}
 
-      <Dialog open={!!editingProductId} onOpenChange={(open) => !open && setEditingProductId(null)}>
+      <Dialog open={!!editingProduct} onOpenChange={(o) => !o && setEditingProduct(null)}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Editar producto</DialogTitle>
           </DialogHeader>
-          <form onSubmit={editForm.handleSubmit(handleEditSubmit)} className="space-y-4 p-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="edit-sku">SKU *</Label>
-                <Input id="edit-sku" {...editForm.register('sku')} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-name">Nombre *</Label>
-                <Input id="edit-name" {...editForm.register('name')} />
-              </div>
-              <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="edit-description">Descripción</Label>
-                <Input id="edit-description" {...editForm.register('description')} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-price">Precio *</Label>
-                <Input
-                  id="edit-price"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  {...editForm.register('price', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-cost">Costo</Label>
-                <Input
-                  id="edit-cost"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  {...editForm.register('cost', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-unit">Unidad</Label>
-                <Input id="edit-unit" {...editForm.register('unit')} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-categoryId">Categoría</Label>
-                <Select
-                  onValueChange={(value) => editForm.setValue('categoryId', value || undefined)}
-                  defaultValue={editForm.watch('categoryId') || ''}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Seleccionar categoría" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="">Sin categoría</SelectItem>
-                    {categories?.data?.map((cat) => (
-                      <SelectItem key={cat.id} value={cat.id}>
-                        {cat.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-stock">Stock</Label>
-                <Input
-                  id="edit-stock"
-                  type="number"
-                  min="0"
-                  step="1"
-                  {...editForm.register('stock', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-minStock">Stock mínimo</Label>
-                <Input
-                  id="edit-minStock"
-                  type="number"
-                  min="0"
-                  step="1"
-                  {...editForm.register('minStock', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-maxStock">Stock máximo</Label>
-                <Input
-                  id="edit-maxStock"
-                  type="number"
-                  min="0"
-                  step="1"
-                  {...editForm.register('maxStock', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="flex items-end space-y-2">
-                <Label htmlFor="edit-trackStock">Seguir stock</Label>
-                <Input
-                  id="edit-trackStock"
-                  type="checkbox"
-                  {...editForm.register('trackStock')}
-                  className="h-4 w-4"
-                />
-              </div>
-              <div className="flex items-end space-y-2">
-                <Label htmlFor="edit-isActive">Activo</Label>
-                <Input
-                  id="edit-isActive"
-                  type="checkbox"
-                  {...editForm.register('isActive')}
-                  className="h-4 w-4"
-                />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setEditingProductId(null)}>
-                Cancelar
-              </Button>
-              <Button type="submit" disabled={updateMutation.isPending}>
-                {updateMutation.isPending ? 'Guardando...' : 'Guardar cambios'}
-              </Button>
-            </DialogFooter>
-          </form>
+          {editingProduct && (
+            <form
+              onSubmit={editForm.handleSubmit((values) =>
+                updateMutation.mutate({ id: editingProduct.id, values }),
+              )}
+              className="space-y-4 p-4"
+            >
+              <ProductFields
+                form={editForm}
+                idPrefix="edit"
+                stockField={
+                  <div className="space-y-2">
+                    <Label>Stock actual</Label>
+                    <div className="flex h-9 items-center justify-between gap-2">
+                      <span className="tabular font-medium">{editingProduct.stock}</span>
+                      {editingProduct.trackStock && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setAdjustingProduct(editingProduct);
+                            setEditingProduct(null);
+                          }}
+                        >
+                          <Sliders className="mr-2 h-4 w-4" />
+                          Ajustar stock
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                }
+              />
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setEditingProduct(null)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" disabled={updateMutation.isPending}>
+                  {updateMutation.isPending ? 'Guardando...' : 'Guardar cambios'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
       {adjustingProduct && (

@@ -1,12 +1,12 @@
 'use client';
 
+import { Suspense } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
-import { api } from '@/lib/api-client';
 import { usePermissions } from '@/hooks/use-permissions';
 import { usePlan } from '@/hooks/use-plan';
+import { CategoryDot, useCategories } from '@/components/inventory/category-manager';
 import {
   LayoutDashboard,
   Users,
@@ -86,6 +86,35 @@ const bottomItems = [
   { href: '/settings', label: 'Configuración', icon: Settings, adminOnly: true },
 ];
 
+/** Own component because useSearchParams needs a Suspense boundary. */
+function SidebarCategories({ onNavigate }: { onNavigate: () => void }) {
+  const pathname = usePathname();
+  const selectedId = useSearchParams().get('categoryId');
+  const categories = useCategories();
+  if (categories.length === 0) return null;
+
+  return (
+    <div className="border-ink/10 mb-1 ml-3 mt-0.5 space-y-0.5 border-l pl-2">
+      {categories.map((cat) => (
+        <Link
+          key={cat.id}
+          href={`/inventory?categoryId=${cat.id}`}
+          onClick={onNavigate}
+          className={cn(
+            'flex items-center gap-2 px-2 py-1.5 text-[12px] tracking-[0.005em] transition-colors duration-150',
+            pathname === '/inventory' && selectedId === cat.id
+              ? 'bg-receipt text-ink'
+              : 'text-ink-3 hover:bg-receipt/70 hover:text-ink-2',
+          )}
+        >
+          <CategoryDot color={cat.color} />
+          <span className="truncate">{cat.name}</span>
+        </Link>
+      ))}
+    </div>
+  );
+}
+
 export function Sidebar({
   collapsed,
   onToggleCollapse,
@@ -100,14 +129,6 @@ export function Sidebar({
   const pathname = usePathname();
   const { isSuperAdmin, isOwner, canManageTeam, canManageSettings } = usePermissions();
   const { hasPlan } = usePlan();
-
-  const { data: categories } = useQuery<{
-    data: Array<{ id: string; name: string; slug: string; color: string | null }>;
-  }>({
-    queryKey: ['categories'],
-    queryFn: () => api.get('/inventory/products/categories'),
-    staleTime: 5 * 60 * 1000,
-  });
 
   const visibleNavItems = navItems.filter(
     (item) =>
@@ -145,12 +166,10 @@ export function Sidebar({
         )}
       </div>
 
-      <nav className="flex-1 space-y-0.5 p-2 pt-3">
+      <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2 pt-3">
         {visibleNavItems.map((item, idx) => {
           const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
           const locked = item.planRequired && !hasPlan(item.planRequired);
-          const isExpandedSection =
-            item.inventorySection && !collapsed && (categories?.data?.length ?? 0) > 0;
           const showSubRoutes = !collapsed && (item.subRoutes?.length ?? 0) > 0 && !locked;
           return (
             <div key={item.href}>
@@ -184,35 +203,10 @@ export function Sidebar({
                   </span>
                 )}
               </Link>
-              {isExpandedSection && (
-                <div className="border-ink/10 mb-1 ml-3 mt-0.5 space-y-0.5 border-l pl-2">
-                  {categories!.data.map((cat) => {
-                    const href = `/inventory?categoryId=${cat.id}`;
-                    const active =
-                      pathname === '/inventory' &&
-                      typeof window !== 'undefined' &&
-                      new URLSearchParams(window.location.search).get('categoryId') === cat.id;
-                    return (
-                      <Link
-                        key={cat.id}
-                        href={href}
-                        onClick={onMobileClose}
-                        className={cn(
-                          'flex items-center gap-2 px-2 py-1.5 text-[12px] tracking-[0.005em] transition-colors duration-150',
-                          active
-                            ? 'bg-receipt text-ink'
-                            : 'text-ink-3 hover:bg-receipt/70 hover:text-ink-2',
-                        )}
-                      >
-                        <span
-                          className="ring-ink/10 h-2 w-2 shrink-0 rounded-full ring-1"
-                          style={{ backgroundColor: cat.color ?? '#9ca3af' }}
-                        />
-                        <span className="truncate">{cat.name}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
+              {item.inventorySection && !collapsed && (
+                <Suspense fallback={null}>
+                  <SidebarCategories onNavigate={onMobileClose} />
+                </Suspense>
               )}
               {showSubRoutes && (
                 <div className="border-ink/10 mb-1 ml-3 mt-0.5 space-y-0.5 border-l pl-2">

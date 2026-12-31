@@ -11,7 +11,12 @@ export class StockService {
 
   listAllMovements(
     organizationId: string,
-    params: { page: number; limit: number; productId?: string; type?: 'IN' | 'OUT' | 'ADJUST' },
+    params: {
+      page: number;
+      limit: number;
+      productId?: string;
+      type?: 'IN' | 'OUT' | 'ADJUST' | 'RESERVE' | 'RELEASE';
+    },
   ) {
     const skip = (params.page - 1) * params.limit;
     const where: any = { organizationId };
