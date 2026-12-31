@@ -112,6 +112,7 @@ export class InvoicesService {
               quantity: item.quantity,
               unitPrice: item.unitPrice,
               discount: item.discount || 0,
+              productId: item.productId || null,
               productVariantId: item.productVariantId || null,
               total: lineTotal,
             };
@@ -156,6 +157,9 @@ export class InvoicesService {
         description: item.description,
         quantity: Number(item.quantity),
         unitPrice: Number(item.unitPrice),
+        discount: Number(item.discount),
+        productId: item.productId,
+        productVariantId: item.productVariantId,
       })),
       cuit: (quote.client as any)?.cuit || null,
       ivaCondition: (quote.client as any)?.ivaCondition || null,
@@ -178,7 +182,8 @@ export class InvoicesService {
 
     if (data.items) {
       subtotal = data.items.reduce(
-        (sum: number, item: any) => sum + item.quantity * item.unitPrice,
+        (sum: number, item: any) =>
+          sum + item.quantity * item.unitPrice * (1 - (item.discount || 0) / 100),
         0,
       );
       taxAmount = subtotal * (taxRate / 100);
@@ -209,6 +214,7 @@ export class InvoicesService {
                 quantity: item.quantity,
                 unitPrice: item.unitPrice,
                 discount: item.discount || 0,
+                productId: item.productId || null,
                 productVariantId: item.productVariantId || null,
                 total: lineTotal,
               };
@@ -245,21 +251,32 @@ export class InvoicesService {
     if (existing.status !== 'DRAFT')
       throw new BadRequestException('Solo se pueden emitir facturas en borrador');
 
-    // If any line item is linked to a productVariant, drain atomically here.
-    // Items missing productVariantId fall back gracefully (no stock check).
+    // Drain the stock of every line linked to a product (or variant).
+    // Free-text lines have no link and are skipped.
     const items = await this.prisma.invoiceItem.findMany({
-      where: { invoiceId: id, productVariantId: { not: null } },
-      select: { id: true, productVariantId: true, quantity: true, description: true },
+      where: {
+        invoiceId: id,
+        OR: [{ productVariantId: { not: null } }, { productId: { not: null } }],
+      },
+      select: {
+        id: true,
+        productId: true,
+        productVariantId: true,
+        quantity: true,
+        description: true,
+      },
     });
     if (items.length > 0) {
       await this.inventory.drainForInvoice(
         organizationId,
         items.map((it) => ({
-          productVariantId: it.productVariantId as string,
+          productId: it.productId,
+          productVariantId: it.productVariantId,
           quantity: Math.max(1, Math.ceil(Number(it.quantity))),
           description: it.description,
         })),
         id,
+        userId,
       );
     }
 
@@ -390,6 +407,12 @@ export class InvoicesService {
     if (existing.status === 'CANCELLED')
       throw new BadRequestException('La factura ya está cancelada');
 
+    // No-op for drafts: only what the invoice actually drained goes back.
+    await this.inventory.releaseForInvoice(id, organizationId, {
+      userId,
+      reason: 'Factura cancelada',
+    });
+
     const invoice = await this.prisma.invoice.update({
       where: { id },
       data: { status: 'CANCELLED', cancelledAt: new Date() },
@@ -426,6 +449,12 @@ export class InvoicesService {
     const existing = await this.prisma.invoice.findFirst({ where: { id, organizationId } });
     if (!existing) throw new NotFoundException('Factura no encontrada');
 
+    // Deleting an issued invoice must return its stock too. If it was already
+    // cancelled the net is zero and nothing moves.
+    await this.inventory.releaseForInvoice(id, organizationId, {
+      userId,
+      reason: 'Factura eliminada',
+    });
     await this.prisma.invoice.delete({ where: { id } });
 
     this.eventBus.emit({

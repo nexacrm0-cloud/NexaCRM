@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { QuotesService } from './quotes.service';
-import { PrismaService } from '@nexa/database';
+import { Prisma, PrismaService } from '@nexa/database';
 import { EventBusService } from '../../event-bus/event-bus.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -257,6 +257,30 @@ describe('QuotesService', () => {
           metadata: expect.objectContaining({ organizationId: 'org-1', userId: 'user-1' }),
         }),
       );
+    });
+  });
+
+  describe('update', () => {
+    beforeEach(() => {
+      mockTx.quote.findFirst.mockResolvedValue({
+        status: 'DRAFT',
+        subtotal: new Prisma.Decimal(100),
+        taxRate: new Prisma.Decimal(21),
+      });
+      mockTx.quote.update.mockResolvedValue({ number: 'COT-00001', total: 0 });
+    });
+    const saved = () => mockTx.quote.update.mock.calls[0][0].data;
+
+    it('keeps the discount of the items', async () => {
+      const items = [{ description: 'A', quantity: 2, unitPrice: 100, discount: 25 }];
+      await service.update('quote-1', 'org-1', { items }, 'user-1');
+      expect(saved().items.create[0]).toMatchObject({ discount: 25, total: 150 });
+      expect(saved()).toMatchObject({ subtotal: 150, taxAmount: 31.5, total: 181.5 });
+    });
+
+    it('recomputes the total when only the tax rate changes', async () => {
+      await service.update('quote-1', 'org-1', { taxRate: 10 }, 'user-1');
+      expect(saved()).toMatchObject({ taxAmount: 10, total: 110 });
     });
   });
 

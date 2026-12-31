@@ -62,6 +62,7 @@ export function StockAdjustDialog({
       toast({ title: 'Movimiento registrado', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['products'] });
       queryClient.invalidateQueries({ queryKey: ['movements'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['product', productId] });
       onOpenChange(false);
       setQuantity(1);
@@ -92,7 +93,7 @@ export function StockAdjustDialog({
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <Button
               type="button"
               variant={type === 'IN' ? 'default' : 'outline'}
@@ -114,6 +115,18 @@ export function StockAdjustDialog({
               }
             >
               <ArrowDown className="mr-1 h-4 w-4" /> Salida
+            </Button>
+            <Button
+              type="button"
+              variant={type === 'ADJUST' ? 'default' : 'outline'}
+              onClick={() => setType('ADJUST')}
+              className={
+                type === 'ADJUST'
+                  ? 'border-amber-700 bg-amber-50 text-amber-800 hover:bg-amber-50'
+                  : ''
+              }
+            >
+              <Settings2 className="mr-1 h-4 w-4" /> Conteo
             </Button>
           </div>
 
@@ -144,8 +157,8 @@ export function StockAdjustDialog({
             </Label>
             <Input
               type="number"
-              min={type === 'OUT' ? 1 : 0}
-              max={type === 'ADJUST' ? undefined : variantStock}
+              min={type === 'ADJUST' ? 0 : 1}
+              max={type === 'OUT' ? variantStock : undefined}
               value={quantity}
               onChange={(e) => setQuantity(Math.max(0, parseInt(e.target.value || '0', 10)))}
             />
@@ -182,7 +195,10 @@ export function StockAdjustDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancelar
             </Button>
-            <Button type="submit" disabled={mutation.isPending || quantity <= 0}>
+            <Button
+              type="submit"
+              disabled={mutation.isPending || (type !== 'ADJUST' && quantity <= 0)}
+            >
               {mutation.isPending ? 'Registrando...' : 'Registrar movimiento'}
             </Button>
           </DialogFooter>

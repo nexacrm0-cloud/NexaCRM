@@ -251,4 +251,45 @@ describe('InvoicesService — issue() con AFIP', () => {
       expect(emitCall.payload.caeExpiresAt).toBeInstanceOf(Date);
     });
   });
+
+  it('createFromQuote() charges the same as the quote, discount included', async () => {
+    mockPrisma.quote = {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'q-1',
+        title: 'P',
+        clientId: 'client-1',
+        taxRate: 21,
+        items: [
+          {
+            description: 'A',
+            quantity: 2,
+            unitPrice: 100,
+            discount: 25,
+            productId: 'p-1',
+            productVariantId: null,
+          },
+        ],
+      }),
+    };
+    mockTx.invoice.findFirst.mockResolvedValue(null);
+    mockTx.invoice.create = jest.fn(async ({ data }: any) => ({ id: 'inv-9', ...data }));
+
+    const invoice: any = await service.createFromQuote('org-1', 'q-1', 'user-1');
+
+    expect(invoice).toMatchObject({ subtotal: 150, taxAmount: 31.5, total: 181.5 });
+    expect(invoice.items.create[0]).toMatchObject({ discount: 25, total: 150, productId: 'p-1' });
+  });
+
+  it('update() applies the discount to the invoice total', async () => {
+    mockTx.invoice.findFirst.mockResolvedValue({ status: 'DRAFT', taxRate: 0 });
+    mockTx.invoice.update.mockResolvedValue({ id: 'inv-1', number: '1' });
+    const items = [{ description: 'A', quantity: 2, unitPrice: 100, discount: 25 }];
+
+    await service.update('inv-1', 'org-1', { items }, 'user-1');
+
+    expect(mockTx.invoice.update.mock.calls[0][0].data).toMatchObject({
+      subtotal: 150,
+      total: 150,
+    });
+  });
 });

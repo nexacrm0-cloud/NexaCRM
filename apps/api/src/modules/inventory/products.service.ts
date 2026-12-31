@@ -18,21 +18,61 @@ export class ProductsService {
   }
 
   async listCategories(organizationId: string) {
-    return this.prisma.category.findMany({
+    const data = await this.prisma.category.findMany({
       where: { organizationId },
       orderBy: { name: 'asc' },
+      include: { _count: { select: { products: true } } },
     });
+    return { data };
+  }
+
+  /** Two names that differ only in case/accents are the same category. */
+  private async assertCategoryNameFree(organizationId: string, slug: string, exceptId?: string) {
+    const dup = await this.prisma.category.findFirst({
+      where: { organizationId, slug, ...(exceptId && { NOT: { id: exceptId } }) },
+    });
+    if (dup) throw new BadRequestException(`Ya existe la categoría "${dup.name}"`);
+  }
+
+  private async assertCategoryExists(organizationId: string, id: string) {
+    const category = await this.prisma.category.findFirst({ where: { id, organizationId } });
+    if (!category) throw new NotFoundException('Categoría no encontrada');
+    return category;
   }
 
   async createCategory(organizationId: string, name: string, color?: string) {
+    const trimmed = name.trim();
+    if (!trimmed) throw new BadRequestException('El nombre es requerido');
+    const slug = this.slugify(trimmed);
+    await this.assertCategoryNameFree(organizationId, slug);
     return this.prisma.category.create({
-      data: {
-        organizationId,
-        name,
-        slug: this.slugify(name),
-        color,
-      },
+      data: { organizationId, name: trimmed, slug, color: color || null },
     });
+  }
+
+  async updateCategory(
+    organizationId: string,
+    id: string,
+    data: { name?: string; color?: string },
+  ) {
+    await this.assertCategoryExists(organizationId, id);
+    const payload: Prisma.CategoryUpdateInput = {};
+    if (data.name !== undefined) {
+      const name = data.name.trim();
+      if (!name) throw new BadRequestException('El nombre es requerido');
+      const slug = this.slugify(name);
+      await this.assertCategoryNameFree(organizationId, slug, id);
+      payload.name = name;
+      payload.slug = slug;
+    }
+    if (data.color !== undefined) payload.color = data.color || null;
+    return this.prisma.category.update({ where: { id }, data: payload });
+  }
+
+  /** Products of the category are kept; the FK sets their category to null. */
+  async removeCategory(organizationId: string, id: string) {
+    await this.assertCategoryExists(organizationId, id);
+    await this.prisma.category.delete({ where: { id } });
   }
 
   async findAll(
@@ -63,6 +103,18 @@ export class ProductsService {
     if (categoryId) {
       and.push({ categoryId });
     }
+    // Filter in the query, not after paging: otherwise each page only shows the
+    // matches that happened to fall in it and the total is wrong.
+    if (status === 'active') and.push({ isActive: true });
+    if (status === 'lowStock') {
+      and.push({
+        trackStock: true,
+        OR: [
+          { minStock: null, stock: { lte: 0 } },
+          { stock: { lte: this.prisma.product.fields.minStock } },
+        ],
+      });
+    }
     if (and.length) where.AND = and;
 
     const [items, total] = await Promise.all([
@@ -76,15 +128,7 @@ export class ProductsService {
       this.prisma.product.count({ where }),
     ]);
 
-    let filtered = items;
-    if (status === 'active') filtered = filtered.filter((p) => p.isActive);
-    if (status === 'lowStock')
-      filtered = filtered.filter((p) => {
-        if (!p.trackStock) return false;
-        return p.stock <= (p.minStock ?? 0);
-      });
-
-    return { data: filtered, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
+    return { data: items, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
   }
 
   async dashboard(organizationId: string) {
@@ -101,6 +145,7 @@ export class ProductsService {
         trackStock: true,
         isActive: true,
         categoryId: true,
+        category: { select: { name: true, color: true } },
       },
     });
 
@@ -108,8 +153,8 @@ export class ProductsService {
     const activeProducts = products.filter((p) => p.isActive).length;
     const trackedProducts = products.filter((p) => p.trackStock);
 
-    const lowStock = trackedProducts
-      .filter((p) => p.minStock != null && p.stock <= p.minStock)
+    const allLowStock = trackedProducts.filter((p) => p.minStock != null && p.stock <= p.minStock);
+    const lowStock = allLowStock
       .map((p) => ({
         id: p.id,
         sku: p.sku,
@@ -121,10 +166,40 @@ export class ProductsService {
       .sort((a, b) => b.deficit - a.deficit)
       .slice(0, 8);
 
-    const inventoryValue = trackedProducts.reduce(
-      (sum, p) => sum + Number(p.stock ?? 0) * Number((p.cost ?? 0 === 0) ? p.price : p.cost),
-      0,
-    );
+    const inventoryValue = trackedProducts.reduce((sum, p) => sum + p.stock * Number(p.cost), 0);
+    // A product without cost adds 0 to the value: surface how many there are.
+    const withoutCost = trackedProducts.filter((p) => p.stock > 0 && Number(p.cost) === 0).length;
+
+    const categoryTotals = new Map<
+      string | null,
+      {
+        id: string | null;
+        name: string;
+        color: string | null;
+        products: number;
+        units: number;
+        value: number;
+      }
+    >();
+    for (const p of products) {
+      const row = categoryTotals.get(p.categoryId) ?? {
+        id: p.categoryId,
+        name: p.category?.name ?? 'Sin categoría',
+        color: p.category?.color ?? null,
+        products: 0,
+        units: 0,
+        value: 0,
+      };
+      row.products += 1;
+      if (p.trackStock) {
+        row.units += p.stock;
+        row.value += p.stock * Number(p.cost);
+      }
+      categoryTotals.set(p.categoryId, row);
+    }
+    const byCategory = [...categoryTotals.values()]
+      .map((c) => ({ ...c, value: Math.round(c.value * 100) / 100 }))
+      .sort((a, b) => b.value - a.value);
 
     const potentialRevenue = trackedProducts.reduce(
       (sum, p) => sum + Number(p.stock ?? 0) * Number(p.price),
@@ -170,10 +245,12 @@ export class ProductsService {
         trackedProducts: trackedProducts.length,
         unitsOnHand,
         sinStock,
-        lowStock: lowStock.length,
+        lowStock: allLowStock.length,
         inventoryValue: Math.round(inventoryValue * 100) / 100,
         potentialRevenue: Math.round(potentialRevenue * 100) / 100,
+        withoutCost,
       },
+      byCategory,
       lowStock,
       topMovers,
     };
@@ -233,7 +310,12 @@ export class ProductsService {
       throw new BadRequestException(`Ya existe un producto con SKU ${data.sku}`);
     }
 
+    if (data.categoryId) await this.assertCategoryExists(organizationId, data.categoryId);
+
     const hasVariants = (data.variants?.length ?? 0) > 0;
+    const initialQty = hasVariants
+      ? (data.variants ?? []).reduce((acc, v) => acc + Number(v.stock ?? 0), 0)
+      : Number(data.stock ?? 0);
 
     return this.prisma.$transaction(async (tx) => {
       const product = await tx.product.create({
@@ -247,10 +329,10 @@ export class ProductsService {
           cost: new Prisma.Decimal(data.cost ?? 0),
           unit: data.unit ?? null,
           trackStock: data.trackStock ?? true,
-          stock: hasVariants ? 0 : Number(data.stock ?? 0),
+          stock: initialQty,
           minStock: data.minStock ?? null,
           maxStock: data.maxStock ?? null,
-          categoryId: data.categoryId ?? null,
+          categoryId: data.categoryId || null,
           isActive: data.isActive ?? true,
         },
       });
@@ -273,10 +355,6 @@ export class ProductsService {
       }
 
       // Initial stock movement if any
-      const variantTotal = hasVariants
-        ? (data.variants ?? []).reduce((acc, v) => acc + Number(v.stock ?? 0), 0)
-        : 0;
-      const initialQty = hasVariants ? variantTotal : Number(data.stock ?? 0);
       if (initialQty > 0) {
         await tx.stockMovement.create({
           data: {
@@ -285,6 +363,8 @@ export class ProductsService {
             productVariantId: null,
             type: 'IN',
             quantity: initialQty,
+            previousStock: 0,
+            newStock: initialQty,
             reason: 'Inventario inicial',
             reference: 'manual',
             createdById: userId,
@@ -323,6 +403,8 @@ export class ProductsService {
       });
       if (dup) throw new BadRequestException(`Ya existe un producto con SKU ${data.sku}`);
     }
+
+    if (data.categoryId) await this.assertCategoryExists(organizationId, data.categoryId);
 
     const payload: Prisma.ProductUpdateInput = {};
     if (data.sku !== undefined) payload.sku = data.sku;
@@ -392,6 +474,8 @@ export class ProductsService {
             productVariantId: variant.id,
             type: 'IN',
             quantity: stock,
+            previousStock: 0,
+            newStock: stock,
             reason: 'Stock inicial de variante',
             reference: 'manual',
             createdById: userId,
@@ -422,7 +506,9 @@ export class ProductsService {
     },
     userId: string,
   ) {
-    if (!Number.isFinite(data.quantity) || data.quantity <= 0) {
+    // ADJUST sets the final stock, so 0 is valid there.
+    const minQuantity = data.type === 'ADJUST' ? 0 : 1;
+    if (!Number.isInteger(data.quantity) || data.quantity < minQuantity) {
       throw new BadRequestException('La cantidad debe ser un entero positivo');
     }
     const product = await this.prisma.product.findFirst({
@@ -461,6 +547,8 @@ export class ProductsService {
             productVariantId: variant.id,
             type: data.type,
             quantity: data.quantity,
+            previousStock: variant.stock,
+            newStock: nextStock,
             reason: data.reason ?? null,
             reference: data.reference ?? null,
             createdById: userId,
@@ -502,6 +590,8 @@ export class ProductsService {
             productVariantId: null,
             type: data.type,
             quantity: data.quantity,
+            previousStock: product.stock,
+            newStock: nextStock,
             reason: data.reason ?? null,
             reference: data.reference ?? null,
             createdById: userId,
@@ -516,22 +606,53 @@ export class ProductsService {
     });
   }
 
+  /** A product with variants holds the sum of ALL its variants. */
+  private async syncProductStock(tx: Prisma.TransactionClient, productId: string) {
+    const { _sum } = await tx.productVariant.aggregate({
+      where: { productId },
+      _sum: { stock: true },
+    });
+    await tx.product.update({ where: { id: productId }, data: { stock: _sum.stock ?? 0 } });
+  }
+
   /**
-   * Atomically drain stock across a list of { productVariantId, quantity } items.
+   * Atomically drain the stock sold by an invoice. A line points either at a
+   * variant or, for products without variants, at the product itself.
    * Throws BadRequest if any item has insufficient stock.
    */
   async drainForInvoice(
     organizationId: string,
-    items: Array<{ productVariantId: string; quantity: number; description: string }>,
+    items: Array<{
+      productId?: string | null;
+      productVariantId?: string | null;
+      quantity: number;
+      description: string;
+    }>,
     invoiceId: string,
+    userId?: string,
   ) {
     return this.prisma.$transaction(async (tx) => {
-      const consolidation: Record<string, number> = {};
+      const byVariant = new Map<string, number>();
+      const byProduct = new Map<string, number>();
       for (const i of items) {
-        consolidation[i.productVariantId] = (consolidation[i.productVariantId] ?? 0) + i.quantity;
+        if (i.productVariantId) {
+          byVariant.set(i.productVariantId, (byVariant.get(i.productVariantId) ?? 0) + i.quantity);
+        } else if (i.productId) {
+          byProduct.set(i.productId, (byProduct.get(i.productId) ?? 0) + i.quantity);
+        }
       }
 
-      for (const [variantId, qty] of Object.entries(consolidation)) {
+      const movement = {
+        organizationId,
+        type: 'OUT' as const,
+        reason: 'Venta — factura',
+        reference: invoiceId,
+        relatedInvoiceId: invoiceId,
+        createdById: userId ?? null,
+      };
+
+      const touchedProducts = new Set<string>();
+      for (const [variantId, qty] of byVariant) {
         const variant = await tx.productVariant.findUnique({
           where: { id: variantId },
           include: { product: true },
@@ -542,95 +663,146 @@ export class ProductsService {
         if (variant.product.organizationId !== organizationId) {
           throw new BadRequestException('Variante no pertenece a la organización');
         }
-        if (variant.stock < qty) {
+        if (!variant.product.trackStock) continue;
+
+        // Conditional decrement: two invoices issued at once cannot oversell.
+        const { count } = await tx.productVariant.updateMany({
+          where: { id: variantId, stock: { gte: qty } },
+          data: { stock: { decrement: qty } },
+        });
+        if (count === 0) {
           const label = variant.sku ?? variant.name ?? variant.id;
           throw new BadRequestException(
             `Stock insuficiente para ${variant.product.name} (${label}): hay ${variant.stock}, factura pide ${qty}.`,
           );
         }
-        await tx.productVariant.update({
+        const { stock } = await tx.productVariant.findUniqueOrThrow({
           where: { id: variantId },
-          data: { stock: variant.stock - qty },
+          select: { stock: true },
         });
         await tx.stockMovement.create({
           data: {
-            organizationId,
+            ...movement,
             productId: variant.productId,
             productVariantId: variantId,
-            type: 'OUT',
             quantity: qty,
-            reason: `Venta — factura`,
-            reference: invoiceId,
-            relatedInvoiceId: invoiceId,
+            previousStock: stock + qty,
+            newStock: stock,
           },
         });
+        touchedProducts.add(variant.productId);
       }
+      for (const productId of touchedProducts) await this.syncProductStock(tx, productId);
 
-      // Roll up totals to product
-      const variantIds = Object.keys(consolidation);
-      if (variantIds.length) {
-        const all = await tx.productVariant.groupBy({
-          where: { id: { in: variantIds } },
-          by: ['productId'],
-          _sum: { stock: true },
+      for (const [productId, qty] of byProduct) {
+        const product = await tx.product.findFirst({
+          where: { id: productId, organizationId },
+          include: { _count: { select: { variants: true } } },
         });
-        for (const row of all) {
-          await tx.product.update({
-            where: { id: row.productId },
-            data: { stock: row._sum.stock ?? 0 },
-          });
+        if (!product) throw new BadRequestException('Producto de la factura no encontrado');
+        if (!product.trackStock) continue;
+        if (product._count.variants > 0) {
+          throw new BadRequestException(
+            `Elegí la variante de ${product.name} antes de emitir la factura.`,
+          );
         }
+
+        const { count } = await tx.product.updateMany({
+          where: { id: productId, stock: { gte: qty } },
+          data: { stock: { decrement: qty } },
+        });
+        if (count === 0) {
+          throw new BadRequestException(
+            `Stock insuficiente para ${product.name} (${product.sku}): hay ${product.stock}, factura pide ${qty}.`,
+          );
+        }
+        const { stock } = await tx.product.findUniqueOrThrow({
+          where: { id: productId },
+          select: { stock: true },
+        });
+        await tx.stockMovement.create({
+          data: {
+            ...movement,
+            productId,
+            productVariantId: null,
+            quantity: qty,
+            previousStock: stock + qty,
+            newStock: stock,
+          },
+        });
       }
     });
   }
 
   /**
-   * Compensacion de drainForInvoice: devuelve el stock drenado por una factura.
-   * Se usa cuando la emision fiscal (AFIP) falla despues del drenado, para no
-   * dejar el stock descontado de una factura que nunca se emitio.
+   * Devuelve el stock drenado por una factura: emision fiscal (AFIP) fallida,
+   * cancelacion o borrado. Devuelve el NETO (salidas menos devoluciones
+   * previas), asi que llamarla dos veces no duplica stock.
    */
-  async releaseForInvoice(invoiceId: string, organizationId: string) {
+  async releaseForInvoice(
+    invoiceId: string,
+    organizationId: string,
+    options: { userId?: string; reason?: string } = {},
+  ) {
     return this.prisma.$transaction(async (tx) => {
       const movements = await tx.stockMovement.findMany({
-        where: { relatedInvoiceId: invoiceId, organizationId, type: 'OUT' },
+        where: {
+          relatedInvoiceId: invoiceId,
+          organizationId,
+          type: { in: ['OUT', 'RELEASE'] },
+        },
       });
-      if (movements.length === 0) return;
 
+      const net = new Map<string, { productId: string; variantId: string | null; qty: number }>();
       for (const mv of movements) {
-        if (!mv.productVariantId) continue;
-        const variant = await tx.productVariant.findUnique({
-          where: { id: mv.productVariantId },
-        });
-        if (!variant) continue;
-        await tx.productVariant.update({
-          where: { id: mv.productVariantId },
-          data: { stock: variant.stock + mv.quantity },
-        });
+        const key = `${mv.productId}:${mv.productVariantId ?? ''}`;
+        const row = net.get(key) ?? {
+          productId: mv.productId,
+          variantId: mv.productVariantId,
+          qty: 0,
+        };
+        row.qty += mv.type === 'OUT' ? mv.quantity : -mv.quantity;
+        net.set(key, row);
+      }
+
+      const touchedProducts = new Set<string>();
+      for (const { productId, variantId, qty } of net.values()) {
+        if (qty <= 0) continue;
+
+        let stock: number;
+        if (variantId) {
+          ({ stock } = await tx.productVariant.update({
+            where: { id: variantId },
+            data: { stock: { increment: qty } },
+          }));
+          touchedProducts.add(productId);
+        } else {
+          // The sold variant was deleted since: there is nowhere to return it.
+          const variants = await tx.productVariant.count({ where: { productId } });
+          if (variants > 0) continue;
+          ({ stock } = await tx.product.update({
+            where: { id: productId },
+            data: { stock: { increment: qty } },
+          }));
+        }
+
         await tx.stockMovement.create({
           data: {
             organizationId,
-            productId: mv.productId,
-            productVariantId: mv.productVariantId,
+            productId,
+            productVariantId: variantId,
             type: 'RELEASE',
-            quantity: mv.quantity,
-            reason: 'Compensacion — emision fiscal fallida',
+            quantity: qty,
+            previousStock: stock - qty,
+            newStock: stock,
+            reason: options.reason ?? 'Compensacion — emision fiscal fallida',
             reference: invoiceId,
             relatedInvoiceId: invoiceId,
+            createdById: options.userId ?? null,
           },
         });
       }
-
-      const productIds = [...new Set(movements.map((m) => m.productId))];
-      for (const productId of productIds) {
-        const agg = await tx.productVariant.aggregate({
-          where: { productId },
-          _sum: { stock: true },
-        });
-        await tx.product.update({
-          where: { id: productId },
-          data: { stock: agg._sum.stock ?? 0 },
-        });
-      }
+      for (const productId of touchedProducts) await this.syncProductStock(tx, productId);
     });
   }
 }

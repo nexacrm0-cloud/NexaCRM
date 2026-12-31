@@ -121,10 +121,10 @@ model Organization {
   /// Sales-demo tenant. When true the whole tenant is time-boxed: access is
   /// cut exactly at `demoExpiresAt` and the tenant data is reset back to the
   /// seed fixture when the window closes.
-  isDemo                 Boolean       @default(false)
-  demoExpiresAt          DateTime?
-  createdAt              DateTime      @default(now())
-  updatedAt              DateTime      @updatedAt
+  isDemo                Boolean       @default(false)
+  demoExpiresAt         DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
 
   users                    User[]
   clients                  Client[]
@@ -384,6 +384,9 @@ model QuoteItem {
   discount    Decimal @default(0)
   total       Decimal @default(0)
 
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
   productVariantId String?
   productVariant   ProductVariant? @relation(fields: [productVariantId], references: [id], onDelete: SetNull)
 
@@ -391,6 +394,7 @@ model QuoteItem {
   quote   Quote  @relation(fields: [quoteId], references: [id], onDelete: Cascade)
 
   @@index([quoteId])
+  @@index([productId])
   @@index([productVariantId])
   @@map("quote_items")
 }
@@ -965,6 +969,9 @@ model InvoiceItem {
   discount    Decimal @default(0)
   total       Decimal @default(0)
 
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
   productVariantId String?
   productVariant   ProductVariant? @relation(fields: [productVariantId], references: [id], onDelete: SetNull)
 
@@ -972,6 +979,7 @@ model InvoiceItem {
   invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
   @@index([invoiceId])
+  @@index([productId])
   @@index([productVariantId])
   @@map("invoice_items")
 }
@@ -1028,8 +1036,10 @@ model Product {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  variants  ProductVariant[]
-  movements StockMovement[]
+  variants     ProductVariant[]
+  movements    StockMovement[]
+  quoteItems   QuoteItem[]
+  invoiceItems InvoiceItem[]
 
   @@unique([organizationId, sku])
   @@index([organizationId])
@@ -1081,6 +1091,10 @@ model StockMovement {
   quantity  Int
   reason    String?
   reference String?
+
+  // Stock before/after the movement. Null on rows older than these columns.
+  previousStock Int?
+  newStock      Int?
 
   relatedInvoiceId String?
   relatedQuoteId   String?

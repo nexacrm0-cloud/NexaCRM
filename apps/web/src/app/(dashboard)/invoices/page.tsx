@@ -185,11 +185,19 @@ export default function InvoicesPage() {
     },
   });
 
+  // Issuing drains stock; cancelling or deleting returns it.
+  const invalidateStock = () => {
+    for (const key of ['products', 'inventory-dashboard', 'movements']) {
+      queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  };
+
   const issueMutation = useMutation({
     mutationFn: (id: string) => api.patch(`/invoices/${id}/issue`),
     onSuccess: () => {
       toast({ title: 'Factura emitida', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      invalidateStock();
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
@@ -212,6 +220,7 @@ export default function InvoicesPage() {
     onSuccess: () => {
       toast({ title: 'Factura cancelada', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      invalidateStock();
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
@@ -223,6 +232,7 @@ export default function InvoicesPage() {
     onSuccess: () => {
       toast({ title: 'Factura eliminada', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      invalidateStock();
     },
     onError: (err: Error) => {
       toast({ title: 'Error', description: err.message, variant: 'destructive' });
@@ -366,11 +376,20 @@ export default function InvoicesPage() {
                               form.setValue(`items.${index}.productVariantId`, v?.id ?? '', {
                                 shouldDirty: true,
                               });
+                              form.setValue(`items.${index}.productId`, product.id, {
+                                shouldDirty: true,
+                              });
                               setProductSelections((prev) => ({
                                 ...prev,
                                 [index]: { product, variant: v },
                               }));
                             } else {
+                              form.setValue(`items.${index}.productVariantId`, '', {
+                                shouldDirty: true,
+                              });
+                              form.setValue(`items.${index}.productId`, product.id, {
+                                shouldDirty: true,
+                              });
                               setProductSelections((prev) => ({
                                 ...prev,
                                 [index]: { product, variant: null },
@@ -390,6 +409,9 @@ export default function InvoicesPage() {
                             form.setValue(`items.${index}.productVariantId`, variant.id, {
                               shouldDirty: true,
                             });
+                            form.setValue(`items.${index}.productId`, product.id, {
+                              shouldDirty: true,
+                            });
                             setProductSelections((prev) => ({
                               ...prev,
                               [index]: { product, variant },
@@ -399,6 +421,9 @@ export default function InvoicesPage() {
                             form.setValue(`items.${index}.description`, '', { shouldDirty: true });
                             form.setValue(`items.${index}.unitPrice`, 0, { shouldDirty: true });
                             form.setValue(`items.${index}.productVariantId`, '', {
+                              shouldDirty: true,
+                            });
+                            form.setValue(`items.${index}.productId`, '', {
                               shouldDirty: true,
                             });
                             setProductSelections((prev) => {
@@ -446,6 +471,9 @@ export default function InvoicesPage() {
                             form.setValue(`items.${index}.productVariantId`, variant.id, {
                               shouldDirty: true,
                             });
+                            form.setValue(`items.${index}.productId`, sel.product.id, {
+                              shouldDirty: true,
+                            });
                             setProductSelections((prev) => ({
                               ...prev,
                               [index]: { product: sel.product, variant },
@@ -490,6 +518,7 @@ export default function InvoicesPage() {
                       unitPrice: 0,
                       discount: 0,
                       productVariantId: '',
+                      productId: '',
                     } as any)
                   }
                 >
